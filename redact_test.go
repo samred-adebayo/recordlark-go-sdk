@@ -372,6 +372,13 @@ func TestRedactBeforeChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("U+0000 in a raw value", func(t *testing.T) {
+		_, redacted := encodedMetadata(t, map[string]any{"r": jsontext.Value(`{"pin":"a\u0000"}`)})
+		if !slices.Equal(redacted, []string{"metadata.r.pin"}) {
+			t.Error("the text was not hidden")
+		}
+	})
+
 	t.Run("the list counts in the size", func(t *testing.T) {
 		event := sized(t, maxEventSize, "x")
 		event.Metadata = map[string]any{"pin": 1}

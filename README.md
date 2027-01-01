@@ -61,7 +61,7 @@ func main() {
 
 Set `OccurredAt`. An event without it gets the time the service receives it, which is much later after an outage.
 
-An event that the service would never save is refused at once, with an error that names the field: for example, one with no `Action`, or with the character U+0000 in any text or key.
+The SDK checks an event before it is sent, and refuses one that is not valid with an error that says why: for example, one with no `Action`, or with the character U+0000 in any text or key.
 
 ## Wait until an event is saved
 
