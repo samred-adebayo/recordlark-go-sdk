@@ -20,16 +20,17 @@
 // are sent in batches from there, and sent again with growing waits while the
 // service cannot take them. Config.OnError is told of the ones that are lost,
 // such as an event the service refuses because a usage limit is reached, which
-// is not sent again.
-// Call Client.Close, with a deadline, before the app exits. Events that still
-// wait are lost if the app crashes or exits without it. A batch goes to the
-// service over HTTP with the API key, and no redirect is followed.
+// is not sent again. Call Client.Close, with a deadline, before the app exits.
+// Events that still wait are lost if the app crashes or exits without it. A
+// batch goes to the service over HTTP with the API key, and no redirect is
+// followed.
 //
 // Client.RecordAndWait is for an action that must be on record before the app
 // goes on. It sends one event at once and returns the saved id, sequence and
 // hash. If it cannot, its error says either that the event was refused (a
-// *RefusedError) or that it is not known whether it was saved (ErrNotConfirmed),
-// and the app decides what to do. Nothing is sent later.
+// *RefusedError), also when a usage limit is reached, or that it is not known
+// whether it was saved (ErrNotConfirmed), and the app decides what to do.
+// Nothing is sent later.
 //
 // The program in the example directory records an event each way.
 package recordlark

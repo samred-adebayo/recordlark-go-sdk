@@ -41,9 +41,10 @@ var ErrNotConfirmed = errors.New("recordlark: the event was not confirmed as sav
 // until ctx ends. A ctx with no deadline is given Config.WaitTimeout.
 //
 // An error is one of these: a *RefusedError, for an event that will not be saved
-// as it is, whoever refused it; ErrClosed; or one that matches ErrNotConfirmed,
-// and also ctx.Err() when the wait ended. Nothing is kept or sent later after an
-// error, and Config.OnError is not called.
+// as it is, whoever refused it, or that the service refused because a usage limit
+// is reached; ErrClosed; or one that matches ErrNotConfirmed, and also ctx.Err()
+// when the wait ended. Nothing is kept or sent later after an error, and
+// Config.OnError is not called.
 //
 // A dedupe key with a control character, or with a space at either end, is
 // refused. A switched-off client gives an empty Saved and no error for an event
@@ -151,6 +152,8 @@ func (s *sender) saveOne(ctx context.Context, added item) (saved Saved, again st
 		return Saved{}, "", s.refusal(receivedResult{Reason: "invalid", Errors: fieldErrors(response)})
 	case status == http.StatusConflict:
 		return Saved{}, "", s.refusal(receivedResult{Reason: "conflict"})
+	case status == http.StatusPaymentRequired && limitReached(response):
+		return Saved{}, "", s.refusal(receivedResult{Reason: "limit"})
 	case status == http.StatusUnauthorized:
 		return Saved{}, "", &RefusedError{Reason: "the service refused the API key"}
 	case status == http.StatusBadRequest:
@@ -160,6 +163,16 @@ func (s *sender) saveOne(ctx context.Context, added item) (saved Saved, again st
 	default:
 		return Saved{}, "", fmt.Errorf("%w: the service answered with status %d", ErrNotConfirmed, status)
 	}
+}
+
+// limitReached reports whether the answer, a 402, says that a usage limit is
+// reached. A 402 for another reason, or one that cannot be read, does not.
+func limitReached(response *http.Response) bool {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	err := json.UnmarshalRead(response.Body, &body)
+	return err == nil && body.Reason == "limit"
 }
 
 // fieldErrors reads the refused fields of a 422, and gives none if it cannot.

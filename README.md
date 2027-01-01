@@ -102,7 +102,7 @@ func main() {
 	var refused *recordlark.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		log.Print("the event will not be saved as it is: ", refused)
+		log.Print("the event was not saved: ", refused)
 	case errors.Is(err, recordlark.ErrNotConfirmed):
 		// It may or may not be saved. Sending it again with the same dedupe
 		// key is safe.
@@ -115,7 +115,7 @@ func main() {
 }
 ```
 
-After an error, nothing is sent later: the app decides what to do.
+After an error, nothing is sent later: the app decides what to do. An event that the service refuses because a usage limit is reached gives a `*RefusedError` at once, with the reason `a usage limit is reached`.
 
 ## Lost events
 
