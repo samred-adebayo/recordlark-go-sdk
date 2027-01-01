@@ -152,7 +152,7 @@ func TestSendRequest(t *testing.T) {
 			for name, want := range map[string]string{
 				"Authorization":  "Bearer " + testKey,
 				"Content-Type":   "application/json",
-				"Recordlark-SDK": "go/" + version,
+				"Recordlark-SDK": "go/0.1.1",
 			} {
 				if values := got[0].header.Values(name); len(values) != 1 || values[0] != want {
 					t.Errorf("header %s = %q, want %q", name, values, want)
@@ -204,6 +204,7 @@ func TestSendResults(t *testing.T) {
 		conflict = "the dedupe key was used for an event with other content"
 		invalid  = "the service says the event is not valid"
 		unknown  = "the service refused it for a reason this SDK does not know"
+		limit    = "a usage limit is reached"
 	)
 	// The SDK's own words for a large event.
 	large := smallEvent()
@@ -243,6 +244,14 @@ func TestSendResults(t *testing.T) {
 				{"status":"refused"}`,
 			want: []*refusedWant{{reason: invalid}, {reason: unknown}, {reason: unknown}},
 		},
+		{
+			name: "a usage limit, between a saved event and an unknown reason",
+			results: `{"status":"saved"},
+				{"status":"refused","reason":"limit","message":"MARKER","errors":{"MARKER":"MARKER"}},
+				{"status":"refused","reason":"limits","message":"MARKER"},
+				{"status":"saved"}`,
+			want: []*refusedWant{nil, {reason: limit}, {reason: unknown}, nil},
+		},
 	}
 
 	for _, tt := range tests {
@@ -276,7 +285,7 @@ func TestSendResults(t *testing.T) {
 			requests.Add(1)
 			io.WriteString(w, `{"data":{"results":[{"status":"duplicate"},
 				{"status":"refused","reason":"invalid","errors":{"action":"is wrong"}},
-				{"status":"refused","reason":"conflict"}]}}`)
+				{"status":"refused","reason":"limit"}]}}`)
 		}))
 		defer server.Close()
 		lost := &reports{}
@@ -293,7 +302,10 @@ func TestSendResults(t *testing.T) {
 
 		got := lost.all()
 		if len(got) != 2 || got[0].DedupeKey != "e-1" || got[1].DedupeKey != "e-2" {
-			t.Errorf("reports = %v, want one for e-1 and one for e-2", got)
+			t.Fatalf("reports = %v, want one for e-1 and one for e-2", got)
+		}
+		if want := "event refused: " + limit; got[1].Err.Error() != want {
+			t.Errorf("error for e-2 = %q, want %q", got[1].Err, want)
 		}
 		if requests.Load() != 1 || client.NotSaved() != 2 {
 			t.Errorf("%d requests and NotSaved() = %d, want 1 and 2", requests.Load(), client.NotSaved())

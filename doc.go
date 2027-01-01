@@ -12,9 +12,15 @@
 // (passwd, tokens, cvv), in Reason or another fixed field, or inside a text
 // value is sent as it is, and a saved event cannot be changed.
 //
+// An event with the character U+0000 in any text or key is refused before it is
+// sent, because the service never saves one. The character does no harm in a
+// value that is hidden.
+//
 // Client.Record puts an event in memory and returns without waiting. The events
 // are sent in batches from there, and sent again with growing waits while the
-// service cannot take them. Config.OnError is told of the ones that are lost.
+// service cannot take them. Config.OnError is told of the ones that are lost,
+// such as an event the service refuses because a usage limit is reached, which
+// is not sent again.
 // Call Client.Close, with a deadline, before the app exits. Events that still
 // wait are lost if the app crashes or exits without it. A batch goes to the
 // service over HTTP with the API key, and no redirect is followed.

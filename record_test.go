@@ -3,6 +3,7 @@ package recordlark
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -122,6 +123,36 @@ func TestRecordRefusesDedupeKey(t *testing.T) {
 				}
 				checkCalls(t, sender, nil, nil)
 			})
+		})
+	}
+}
+
+// Neither way of recording sends an event with U+0000, and a switched-off client
+// refuses it too.
+func TestRecordRefusesNUL(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		t.Run(fmt.Sprintf("off %t", off), func(t *testing.T) {
+			sent, lost := &tries{}, &reports{}
+			client := waitClient(t, sent.transport(always(201, oneSaved)), Config{Off: off, OnError: lost.add})
+			event := smallEvent()
+			event.Metadata = map[string]any{"note": "MARKER\x00"}
+
+			recordErr := client.Record(t.Context(), event)
+			_, waitErr := client.RecordAndWait(t.Context(), event)
+
+			for _, err := range []error{recordErr, waitErr} {
+				const want = "event refused: metadata.note must be text without the character U+0000"
+				var refused *RefusedError
+				if !errors.As(err, &refused) || err.Error() != want {
+					t.Errorf("error = %v, want a *RefusedError that says %q", err, want)
+				}
+			}
+			if err := closeWithin(t, client, 30*time.Second); err != nil {
+				t.Errorf("Close() error = %v", err)
+			}
+			if n := len(sent.all()); n != 0 || len(lost.all()) != 0 || client.NotSaved() != 2 {
+				t.Errorf("%d requests, %d reports, NotSaved() = %d, want 0, 0 and 2", n, len(lost.all()), client.NotSaved())
+			}
 		})
 	}
 }

@@ -144,7 +144,7 @@ func TestRecordAndWaitRequest(t *testing.T) {
 			for name, want := range map[string]string{
 				"Authorization":  "Bearer " + testKey,
 				"Content-Type":   "application/json",
-				"Recordlark-SDK": "go/" + version,
+				"Recordlark-SDK": "go/0.1.1",
 			} {
 				if values := got.Header.Values(name); len(values) != 1 || values[0] != want {
 					t.Errorf("header %s = %q, want %q", name, values, want)

@@ -345,6 +345,8 @@ func TestRedactBeforeChecks(t *testing.T) {
 		{"channel", make(chan int)},
 		{"duration", time.Second},
 		{"not UTF-8", "\xff"},
+		{"U+0000", "a\x00"},
+		{"U+0000 in a key", map[string]any{"a\x00": 1}},
 		{"failing MarshalJSON", failingValue{}},
 		{"broken raw value", jsontext.Value(`{`)},
 		{"oversized", strings.Repeat("x", 70_000)},
