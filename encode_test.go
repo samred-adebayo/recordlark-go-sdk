@@ -2,12 +2,14 @@ package recordlark
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -376,4 +378,191 @@ func TestEncodeErrorsHideValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The reasons for U+0000, in a text and in a key.
+const (
+	nulInText = "must be text without the character U+0000"
+	nulInKey  = "must not have a key with the character U+0000"
+)
+
+// putNUL puts U+0000 in one text or key inside v, the one after *skip others,
+// and returns the dotted name and the reason that its error must have. The name
+// is empty if v has no more of them. A skipped one lowers *skip.
+func putNUL(t *testing.T, v reflect.Value, path []string, skip *int) (name, reason string) {
+	t.Helper()
+
+	const bad = marker + "\x00"
+	here := func() bool {
+		*skip--
+		return *skip < 0
+	}
+	switch v.Kind() {
+	case reflect.String:
+		if here() {
+			v.SetString(bad)
+			return strings.Join(path, "."), nulInText
+		}
+	case reflect.Interface:
+		if here() {
+			v.Set(reflect.ValueOf(bad))
+			return strings.Join(path, "."), nulInText
+		}
+	case reflect.Struct:
+		if v.Type() == reflect.TypeFor[time.Time]() {
+			return "", ""
+		}
+		for field, value := range v.Fields() {
+			part, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name, reason = putNUL(t, value, append(slices.Clone(path), part), skip); name != "" {
+				return name, reason
+			}
+		}
+	case reflect.Pointer:
+		return putNUL(t, v.Elem(), path, skip)
+	case reflect.Slice:
+		return putNUL(t, v.Index(0), append(slices.Clone(path), "0"), skip)
+	case reflect.Map:
+		key := v.MapKeys()[0]
+		value := reflect.New(v.Type().Elem()).Elem()
+		value.Set(v.MapIndex(key))
+		if here() {
+			v.SetMapIndex(reflect.ValueOf(bad), value)
+			return strings.Join(path, "."), nulInKey
+		}
+		name, reason = putNUL(t, value, append(slices.Clone(path), key.String()), skip)
+		v.SetMapIndex(key, value)
+		return name, reason
+	default:
+		t.Fatalf("putNUL does not know the kind of %s", v.Type())
+	}
+	return "", ""
+}
+
+// TestEncodeRefusesNULEverywhere takes each text and each key an Event can hold,
+// one at a time. A field added to Event later is taken too.
+func TestEncodeRefusesNULEverywhere(t *testing.T) {
+	var names []string
+	for n := 0; ; n++ {
+		event, skip := everyField(t), n
+		name, reason := putNUL(t, reflect.ValueOf(&event).Elem(), nil, &skip)
+		if name == "" {
+			break
+		}
+		names = append(names, name)
+
+		invalid := refused(t, event)
+
+		if want := map[string]string{name: reason}; !maps.Equal(invalid.Fields, want) || invalid.Reason != "" {
+			t.Errorf("Fields = %q, Reason = %q, want only %q", invalid.Fields, invalid.Reason, want)
+		}
+	}
+	// This shows that the walk reached each level.
+	for _, want := range []string{
+		"action", "actor.type", "actor.onBehalfOf.name", "actor.metadata", "actor.metadata.key",
+		"targets.0.id", "targets.0.metadata", "changes", "changes.key.from", "changes.key.to",
+		"context.causedBy", "metadata", "metadata.key",
+	} {
+		if !slices.Contains(names, want) {
+			t.Errorf("no text or key was tried at %s", want)
+		}
+	}
+}
+
+// writtenOnce gives a text with U+0000 and counts how often it is asked to.
+type writtenOnce struct{ calls *int }
+
+func (w writtenOnce) MarshalJSON() ([]byte, error) {
+	*w.calls++
+	return []byte(`{"k":"a\u0000b"}`), nil
+}
+
+func TestEncodeRefusesNUL(t *testing.T) {
+	calls := 0
+	tests := []struct {
+		name     string
+		metadata map[string]any
+		want     map[string]string
+	}{
+		{"only the character", map[string]any{"x": "\x00"}, map[string]string{"metadata.x": nulInText}},
+		{"a text deep in lists and maps",
+			map[string]any{"x": []any{1, map[string]any{"y": []string{"a", "MARKER\x00"}}}},
+			map[string]string{"metadata.x.1.y.1": nulInText}},
+		{"a key deep in lists and maps",
+			map[string]any{"x": []any{map[string]any{"MARKER\x00": 1}}},
+			map[string]string{"metadata.x.0": nulInKey}},
+		{"a text below a key",
+			map[string]any{"x": map[string]any{"MARKER\x00": map[string]any{"y": "MARKER\x00"}}},
+			map[string]string{"metadata.x": nulInKey}},
+		{"a key and a text beside it",
+			map[string]any{"MARKER\x00": 1, "x": "\x00"},
+			map[string]string{"metadata": nulInKey, "metadata.x": nulInText}},
+		{"a raw value", map[string]any{"x": jsontext.Value(`{"k":"MARKER\u0000"}`)},
+			map[string]string{"metadata.x.k": nulInText}},
+		{"a key of a raw value", map[string]any{"x": jsontext.Value(`{"MARKER\u0000":1}`)},
+			map[string]string{"metadata.x": nulInKey}},
+		{"own MarshalJSON", map[string]any{"x": writtenOnce{&calls}}, map[string]string{"metadata.x.k": nulInText}},
+		{"a secret key", map[string]any{"password\x00MARKER": "v"}, map[string]string{"metadata": nulInKey}},
+		{"NaN below a key", map[string]any{"MARKER\x00": math.NaN()}, map[string]string{"metadata": nulInKey}},
+		{"NaN deeper below a key", map[string]any{"x": map[string]any{"MARKER\x00": []any{math.NaN()}}},
+			map[string]string{"metadata.x": nulInKey}},
+		{"an inexact number below a key", map[string]any{"MARKER\x00": int64(9007199254740993)},
+			map[string]string{"metadata": nulInKey}},
+		{"an inexact number elsewhere", map[string]any{"MARKER\x00": 1, "n": int64(9007199254740993)},
+			map[string]string{"metadata": nulInKey, "metadata.n": inexactNumber}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			event := smallEvent()
+			event.Metadata = tt.metadata
+
+			invalid := refused(t, event)
+
+			if !maps.Equal(invalid.Fields, tt.want) || invalid.Reason != "" {
+				t.Errorf("Fields = %q, Reason = %q, want only %q", invalid.Fields, invalid.Reason, tt.want)
+			}
+			for _, verb := range []string{"%v", "%+v", "%#v", "%q"} {
+				text := fmt.Sprintf(verb, invalid)
+				if strings.Contains(text, "MARKER") || strings.ContainsRune(text, 0) || strings.Contains(text, `\x00`) {
+					t.Errorf("%s of the error = %q, repeats the value or the key", verb, text)
+				}
+			}
+		})
+	}
+	if calls != 1 {
+		t.Errorf("MarshalJSON was called %d times, want 1", calls)
+	}
+
+	t.Run("with other faults", func(t *testing.T) {
+		event := smallEvent()
+		event.Action = ""
+		event.Outcome = "\x00"
+		event.Tenant = &Tenant{ID: strings.Repeat("\x00", 20_000)}
+
+		invalid := refused(t, event)
+
+		want := map[string]string{"action": "is required", "outcome": nulInText, "tenant.id": nulInText}
+		if !maps.Equal(invalid.Fields, want) || !strings.Contains(invalid.Reason, "65,536 bytes") {
+			t.Errorf("Fields = %q, Reason = %q, want %q and the size", invalid.Fields, invalid.Reason, want)
+		}
+	})
+
+	t.Run("a key that is not UTF-8 either", func(t *testing.T) {
+		event := smallEvent()
+		event.Metadata = map[string]any{"MARKER\x00\xff": 1}
+
+		if text := fmt.Sprintf("%q", refused(t, event)); strings.Contains(text, "MARKER") || strings.Contains(text, `\x00`) {
+			t.Errorf("error = %s, repeats the key", text)
+		}
+	})
+
+	t.Run("the letters of the escape are accepted", func(t *testing.T) {
+		event := smallEvent()
+		event.Reason = `\u0000`
+		event.Metadata = map[string]any{`a\u0000`: `\\u0000`}
+		if _, err := encodeEvent(event); err != nil {
+			t.Errorf("encodeEvent() error = %v", err)
+		}
+	})
 }

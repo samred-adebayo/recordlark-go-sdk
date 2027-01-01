@@ -1,9 +1,11 @@
 package recordlark
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -22,8 +24,18 @@ const (
 	longTenantID = "must be at most 255 characters"
 )
 
-// RefusedError means an event will not be saved as it is. It never holds the
-// value of a field.
+// notJSON is the reason for what the encoder cannot write.
+const notJSON = "cannot be written as JSON"
+
+// The reasons for U+0000, which the service never saves.
+const (
+	textWithNUL = "must be text without the character U+0000"
+	keyWithNUL  = "must not have a key with the character U+0000"
+)
+
+// RefusedError means an event was not saved and is not sent again: it is not
+// valid as it is, or the service did not take it, for example because a usage
+// limit is reached. It never holds the value of a field.
 type RefusedError struct {
 	// Fields maps a dotted field name, such as actor.id, to the reason.
 	Fields map[string]string
@@ -100,8 +112,7 @@ func encodeEvent(event Event, added ...string) ([]byte, error) {
 	case err != nil:
 		// The library's error can repeat the app's data, so only the name of
 		// the field is taken from it.
-		const reason = "cannot be written as JSON"
-		if name := failedField(err); name != "" {
+		if name, reason := failedField(err); name != "" {
 			refused.Fields[name] = reason
 		} else {
 			refused.Reason = reason
@@ -116,6 +127,12 @@ func encodeEvent(event Event, added ...string) ([]byte, error) {
 		for _, name := range names {
 			refused.Fields[name] = inexactNumber
 		}
+		// This comes last, so that its reason stays over any other.
+		withNUL, err := fieldsWithNUL(data)
+		if err != nil {
+			refused.Reason = "cannot be read back to check its text"
+		}
+		maps.Copy(refused.Fields, withNUL)
 		if len(data) > maxEventSize {
 			refused.Reason = "is larger than 65,536 bytes of JSON"
 		}
@@ -133,9 +150,43 @@ func (c *Client) encode(event Event) ([]byte, error) {
 	return encodeEvent(event, c.redact...)
 }
 
+// fieldsWithNUL returns the reason for each text and key in data that holds
+// U+0000, by dotted name. data is the JSON to send. A key is never returned: the
+// object that holds it is named.
+func fieldsWithNUL(data []byte) (map[string]string, error) {
+	// JSON has no other way to write the character. The same letters after an
+	// escaped backslash are harmless, which only reading the text can tell.
+	if !bytes.Contains(data, []byte(`\u0000`)) {
+		return nil, nil
+	}
+	fields := map[string]string{}
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.ReadToken()
+		if err == io.EOF {
+			return fields, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if tok.Kind() != jsontext.KindString || !hasNUL(tok.String()) {
+			continue
+		}
+		// After a key, the pointer ends with that key.
+		pointer := dec.StackPointer()
+		reason := textWithNUL
+		if hasNUL(string(pointer)) {
+			reason = keyWithNUL
+		}
+		fields[dottedName(pointer)] = reason
+	}
+}
+
+func hasNUL(text string) bool { return strings.ContainsRune(text, 0) }
+
 // failedField returns the dotted name of the field that could not be encoded, or
-// nothing if err does not say.
-func failedField(err error) string {
+// no name if err does not say, and the reason.
+func failedField(err error) (name, reason string) {
 	var pointer jsontext.Pointer
 	var semantic *json.SemanticError
 	var syntactic *jsontext.SyntacticError
@@ -145,10 +196,18 @@ func failedField(err error) string {
 	case errors.As(err, &syntactic):
 		pointer = syntactic.JSONPointer
 	}
-	return dottedName(pointer)
+	if hasNUL(string(pointer)) {
+		return dottedName(pointer), keyWithNUL
+	}
+	return dottedName(pointer), notJSON
 }
 
-// dottedName returns the dotted field name for pointer, such as actor.id.
+// dottedName returns the dotted field name for pointer, such as actor.id. It
+// stops before a key that holds U+0000, so no error ever has such a key.
 func dottedName(pointer jsontext.Pointer) string {
-	return strings.Join(slices.Collect(pointer.Tokens()), ".")
+	tokens := slices.Collect(pointer.Tokens())
+	if i := slices.IndexFunc(tokens, hasNUL); i >= 0 {
+		tokens = tokens[:i]
+	}
+	return strings.Join(tokens, ".")
 }

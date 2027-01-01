@@ -61,6 +61,8 @@ func main() {
 
 Set `OccurredAt`. An event without it gets the time the service receives it, which is much later after an outage.
 
+The SDK checks an event before it is sent, and refuses one that is not valid with an error that says why: for example, one with no `Action`, or with the character U+0000 in any text or key.
+
 ## Wait until an event is saved
 
 `RecordAndWait` is for an action that must be on record before the app goes on. It sends one event at once and returns the saved id, sequence and hash. It waits until the context ends, or 5 seconds if the context has no deadline.
@@ -100,7 +102,7 @@ func main() {
 	var refused *recordlark.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		log.Print("the event will not be saved as it is: ", refused)
+		log.Print("the event was not saved: ", refused)
 	case errors.Is(err, recordlark.ErrNotConfirmed):
 		// It may or may not be saved. Sending it again with the same dedupe
 		// key is safe.
@@ -113,13 +115,13 @@ func main() {
 }
 ```
 
-After an error, nothing is sent later: the app decides what to do.
+After an error, nothing is sent later: the app decides what to do. An event that the service refuses because a usage limit is reached gives a `*RefusedError` at once, with the reason `a usage limit is reached`.
 
 ## Lost events
 
 Events that `Record` accepted wait in memory only. **An event still in memory is lost if the app crashes, or exits without `Close`.** Note that `log.Fatal` and `os.Exit` run no deferred calls.
 
-`Config.OnError` is told of the events that the service refuses or the SDK drops. The events still waiting when `Close` ends give one call with their number in the error, and no action. Without `OnError`, lost events are logged with `slog`. `OnError` must not call `Close`: the two would wait for each other for ever.
+`Config.OnError` is told of the events that the service refuses or the SDK drops, with the reason. One reason is `a usage limit is reached`: such an event is not sent again. The events still waiting when `Close` ends give one call with their number in the error, and no action. Without `OnError`, lost events are logged with `slog`. `OnError` must not call `Close`: the two would wait for each other for ever.
 
 `client.NotSaved()` says how many events were not saved.
 

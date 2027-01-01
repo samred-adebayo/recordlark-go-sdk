@@ -345,6 +345,8 @@ func TestRedactBeforeChecks(t *testing.T) {
 		{"channel", make(chan int)},
 		{"duration", time.Second},
 		{"not UTF-8", "\xff"},
+		{"U+0000", "a\x00"},
+		{"U+0000 in a key", map[string]any{"a\x00": 1}},
 		{"failing MarshalJSON", failingValue{}},
 		{"broken raw value", jsontext.Value(`{`)},
 		{"oversized", strings.Repeat("x", 70_000)},
@@ -367,6 +369,13 @@ func TestRedactBeforeChecks(t *testing.T) {
 		_, redacted := encodedMetadata(t, map[string]any{"r": jsontext.Value(`{"pin":9007199254740993}`)})
 		if !slices.Equal(redacted, []string{"metadata.r.pin"}) {
 			t.Error("the number was not hidden")
+		}
+	})
+
+	t.Run("U+0000 in a raw value", func(t *testing.T) {
+		_, redacted := encodedMetadata(t, map[string]any{"r": jsontext.Value(`{"pin":"a\u0000"}`)})
+		if !slices.Equal(redacted, []string{"metadata.r.pin"}) {
+			t.Error("the text was not hidden")
 		}
 	})
 

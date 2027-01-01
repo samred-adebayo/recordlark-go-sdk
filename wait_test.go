@@ -3,6 +3,7 @@ package recordlark
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -144,7 +145,7 @@ func TestRecordAndWaitRequest(t *testing.T) {
 			for name, want := range map[string]string{
 				"Authorization":  "Bearer " + testKey,
 				"Content-Type":   "application/json",
-				"Recordlark-SDK": "go/" + version,
+				"Recordlark-SDK": "go/0.1.1",
 			} {
 				if values := got.Header.Values(name); len(values) != 1 || values[0] != want {
 					t.Errorf("header %s = %q, want %q", name, values, want)
@@ -397,6 +398,8 @@ func TestRecordAndWaitRefused(t *testing.T) {
 			reason: "the dedupe key was used for an event with other content"},
 		{name: "401", status: 401, body: `{"message":"no"}`, reason: "the service refused the API key"},
 		{name: "400", status: 400, body: `{"message":"no"}`, reason: "the service could not read the event"},
+		{name: "402 for a usage limit", status: 402, body: `{"message":"MARKER","reason":"limit"}`,
+			reason: "a usage limit is reached"},
 	}
 	for _, tt := range refusals {
 		t.Run(tt.name, func(t *testing.T) {
@@ -418,6 +421,9 @@ func TestRecordAndWaitRefused(t *testing.T) {
 			if saved != (Saved{}) || !errors.As(err, &refused) || errors.Is(err, ErrNotConfirmed) {
 				t.Fatalf("RecordAndWait() = %+v, %v, want a *RefusedError", saved, err)
 			}
+			if strings.Contains(err.Error(), "MARKER") {
+				t.Errorf("error = %q, repeats the service's message", err)
+			}
 			if !maps.Equal(refused.Fields, tt.fields) || refused.Reason != tt.reason {
 				t.Errorf("refused = %v, %q, want %v, %q", refused.Fields, refused.Reason, tt.fields, tt.reason)
 			}
@@ -429,10 +435,26 @@ func TestRecordAndWaitRefused(t *testing.T) {
 
 	others := []struct {
 		status int
+		body   string
 		names  string
-	}{{301, "redirect"}, {307, "redirect"}, {404, "status 404"}, {204, "status 204"}}
+	}{
+		{301, "", "redirect"},
+		{307, "", "redirect"},
+		{404, "", "status 404"},
+		{204, "", "status 204"},
+		// Only a 402 with this reason at the top of its body is a usage limit.
+		{402, "", "status 402"},
+		{402, `{"message":"elsewhere"}`, "status 402"},
+		{402, `{"message":"limit","reason":"elsewhere"}`, "status 402"},
+		{402, `{"reason":"Limit"}`, "status 402"},
+		{402, `{"reason":["limit"]}`, "status 402"},
+		{402, `{"data":{"reason":"limit"}}`, "status 402"},
+		{402, `{"reason":"limit"`, "status 402"},
+		{402, `<p>limit</p>`, "status 402"},
+		{403, `{"reason":"limit"}`, "status 403"},
+	}
 	for _, tt := range others {
-		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+		t.Run(fmt.Sprint(tt.status, " ", tt.body), func(t *testing.T) {
 			var requests, followed atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/events" {
@@ -442,6 +464,7 @@ func TestRecordAndWaitRefused(t *testing.T) {
 				requests.Add(1)
 				w.Header().Set("Location", "/elsewhere")
 				w.WriteHeader(tt.status)
+				io.WriteString(w, tt.body)
 			}))
 			defer server.Close()
 			client, err := New(Config{URL: server.URL, APIKey: testKey})

@@ -19,7 +19,7 @@ import (
 // each repeat the API key.
 
 // version is the SDK's version, which the service saves with each event.
-const version = "0.1.0"
+const version = "0.1.1"
 
 // sender sends events to one service.
 type sender struct {
@@ -158,6 +158,8 @@ func (s *sender) refusal(result receivedResult) *RefusedError {
 		return &RefusedError{Fields: fields}
 	case "conflict":
 		return &RefusedError{Reason: "the dedupe key was used for an event with other content"}
+	case "limit":
+		return &RefusedError{Reason: "a usage limit is reached"}
 	case "too_large":
 		return &RefusedError{Reason: "is larger than 65,536 bytes of JSON"}
 	default:
